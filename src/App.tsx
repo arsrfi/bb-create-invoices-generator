@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_RECEIPT_DATA,
+  EMPTY_RECEIPT_DATA,
   ReceiptData,
   SavedReceiptItem,
   formatDateAndTimeToPakai,
@@ -32,7 +33,6 @@ import { downloadAsPdf } from './lib/exportPdf';
 import { downloadAsDocx } from './lib/exportDocx';
 
 const STORAGE_KEY_HISTORY = 'kuitansi_bigbird_history_v1';
-const STORAGE_KEY_DRAFT = 'kuitansi_bigbird_draft_v1';
 const SESSION_KEY_UNLOCKED = 'kuitansi_bigbird_unlocked_v1';
 
 const BUS_PRESETS = [
@@ -53,17 +53,9 @@ export function App() {
     }
   });
 
-  const [data, setData] = useState<ReceiptData>(() => {
-    try {
-      const savedDraft = localStorage.getItem(STORAGE_KEY_DRAFT);
-      if (savedDraft) {
-        return { ...DEFAULT_RECEIPT_DATA, ...JSON.parse(savedDraft) };
-      }
-    } catch {
-      // ignore localStorage read errors
-    }
-    return DEFAULT_RECEIPT_DATA;
-  });
+  const [data, setData] = useState<ReceiptData>(() => ({
+    ...EMPTY_RECEIPT_DATA,
+  }));
 
   const [history, setHistory] = useState<SavedReceiptItem[]>(() => {
     try {
@@ -77,19 +69,19 @@ export function App() {
   const [showFullA4, setShowFullA4] = useState(false);
   const [mobileView, setMobileView] = useState<'form' | 'preview'>('form');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [pakaiIsoDate, setPakaiIsoDate] = useState('2026-12-12');
-  const [pakaiTime, setPakaiTime] = useState('06:00');
-  const [tanggalIsoDate, setTanggalIsoDate] = useState('2026-12-12');
+  const [pakaiIsoDate, setPakaiIsoDate] = useState('');
+  const [pakaiTime, setPakaiTime] = useState('');
+  const [tanggalIsoDate, setTanggalIsoDate] = useState('');
   const [busyAction, setBusyAction] = useState<'pdf' | 'docx' | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_DRAFT, JSON.stringify(data));
+      localStorage.removeItem('kuitansi_bigbird_draft_v1');
     } catch {
-      // ignore quota errors
+      // ignore
     }
-  }, [data]);
+  }, []);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -190,22 +182,10 @@ export function App() {
   };
 
   const handleClearFields = () => {
-    setData({
-      receiptNo: '',
-      namaPemesan: '',
-      perusahaan: 'CPBGB',
-      currency: 'IDR',
-      amountNumber: '',
-      ketPrefix: 'Pemakaian bus order no.',
-      orderNo: '',
-      bgLabel: 'No. BG',
-      bgNo: '',
-      jenisBus: '54 Seats High Deck',
-      tglJamPakai: '',
-      tanggal: '',
-      customFilename: '',
-      autoFilename: true,
-    });
+    setData({ ...EMPTY_RECEIPT_DATA });
+    setPakaiIsoDate('');
+    setPakaiTime('');
+    setTanggalIsoDate('');
     showToast('Form dikosongkan untuk input baru');
   };
 
@@ -582,9 +562,20 @@ export function App() {
                       type="text"
                       value={data.ketPrefix}
                       onChange={(e) => updateField('ketPrefix', e.target.value)}
-                      placeholder="Pemakaian bus order no."
+                      placeholder="Contoh: Pemakaian bus order no."
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-emerald-600 focus:outline-none"
                     />
+                    {!data.ketPrefix && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateField('ketPrefix', 'Pemakaian bus order no.')
+                        }
+                        className="mt-1 cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100"
+                      >
+                        + Pemakaian bus order no.
+                      </button>
+                    )}
                   </div>
                   <div className="sm:col-span-2">
                     <label className="mb-1 block text-[11px] font-medium text-slate-600">

@@ -21,6 +21,23 @@ export interface SavedReceiptItem {
   data: ReceiptData;
 }
 
+export const EMPTY_RECEIPT_DATA: ReceiptData = {
+  receiptNo: '',
+  namaPemesan: '',
+  perusahaan: '',
+  currency: 'IDR',
+  amountNumber: '',
+  ketPrefix: '',
+  orderNo: '',
+  bgLabel: 'No. BG',
+  bgNo: '',
+  jenisBus: '',
+  tglJamPakai: '',
+  tanggal: '',
+  customFilename: '',
+  autoFilename: true,
+};
+
 export const DEFAULT_RECEIPT_DATA: ReceiptData = {
   receiptNo: '339061',
   namaPemesan: 'BP DWI',
