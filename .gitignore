@@ -2,6 +2,7 @@ node_modules
 dist
 .DS_Store
 *.local
+*.tsbuildinfo
 .vercel
 KWTBC7027801 - BP DWI.docx
 
