@@ -1,5 +1,14 @@
 import { jsPDF } from 'jspdf';
-import { ReceiptData, getEffectiveFilename, getFormattedTotalAmount } from '../types';
+import {
+  ReceiptData,
+  ReceiptTemplate,
+  TemplateRowConfig,
+  createDefaultReceiptTemplate,
+  getEffectiveFilename,
+  getFormattedTotalAmount,
+} from '../types';
+import { computeReceiptLayout } from './receiptLayout';
+import { renderTextFooterToJpeg, renderTextHeaderToJpeg } from './bannerCanvas';
 
 let cachedHeaderDataUrl: string | null = null;
 let cachedFooterDataUrl: string | null = null;
@@ -16,12 +25,94 @@ async function loadImageAsDataUrl(url: string): Promise<string> {
   });
 }
 
-export async function generatePdfInstance(data: ReceiptData): Promise<jsPDF> {
-  if (!cachedHeaderDataUrl) {
-    cachedHeaderDataUrl = await loadImageAsDataUrl('/header-bigbird.jpg');
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = (hex || '#000000').replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return [0, 0, 0];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function getImageFormat(dataUrl: string): 'JPEG' | 'PNG' {
+  return dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+}
+
+function getRowValue(row: TemplateRowConfig, data: ReceiptData, totalAmount: string): string {
+  switch (row.key) {
+    case 'receiptNo':
+      return data.receiptNo;
+    case 'namaPemesan':
+      return data.namaPemesan;
+    case 'perusahaan':
+      return data.perusahaan;
+    case 'totalAmount':
+      return totalAmount;
+    case 'jenisBus':
+      return data.jenisBus;
+    case 'tglJamPakai':
+      return data.tglJamPakai;
+    case 'tanggal':
+      return data.tanggal;
+    case 'custom': {
+      const override = data.customRowValues?.[row.id];
+      return override !== undefined ? override : row.defaultValue || '';
+    }
+    case 'keterangan':
+    default:
+      return '';
   }
-  if (!cachedFooterDataUrl) {
-    cachedFooterDataUrl = await loadImageAsDataUrl('/footer-bigbird.jpg');
+}
+
+export async function generatePdfInstance(
+  data: ReceiptData,
+  template: ReceiptTemplate = createDefaultReceiptTemplate()
+): Promise<jsPDF> {
+  const layout = computeReceiptLayout(template);
+
+  // Resolve Header Image DataURL if needed
+  let headerDataUrl: string | null = null;
+  if (template.headerMode === 'default') {
+    if (!cachedHeaderDataUrl) {
+      cachedHeaderDataUrl = await loadImageAsDataUrl('/header-bigbird.jpg');
+    }
+    headerDataUrl = cachedHeaderDataUrl;
+  } else if (template.headerMode === 'custom-image') {
+    if (template.headerImageDataUrl) {
+      headerDataUrl = template.headerImageDataUrl;
+    } else {
+      if (!cachedHeaderDataUrl) {
+        cachedHeaderDataUrl = await loadImageAsDataUrl('/header-bigbird.jpg');
+      }
+      headerDataUrl = cachedHeaderDataUrl;
+    }
+  } else if (template.headerMode === 'text') {
+    headerDataUrl = renderTextHeaderToJpeg(template.textHeader);
+  }
+
+  // Resolve Footer Image DataURL if needed
+  let footerDataUrl: string | null = null;
+  if (template.footerMode === 'default') {
+    if (!cachedFooterDataUrl) {
+      cachedFooterDataUrl = await loadImageAsDataUrl('/footer-bigbird.jpg');
+    }
+    footerDataUrl = cachedFooterDataUrl;
+  } else if (template.footerMode === 'custom-image') {
+    if (template.footerImageDataUrl) {
+      footerDataUrl = template.footerImageDataUrl;
+    } else {
+      if (!cachedFooterDataUrl) {
+        cachedFooterDataUrl = await loadImageAsDataUrl('/footer-bigbird.jpg');
+      }
+      footerDataUrl = cachedFooterDataUrl;
+    }
+  } else if (template.footerMode === 'text') {
+    footerDataUrl = renderTextFooterToJpeg(template.textFooter);
   }
 
   const doc = new jsPDF({
@@ -31,112 +122,192 @@ export async function generatePdfInstance(data: ReceiptData): Promise<jsPDF> {
     compress: true,
   });
 
-  const y0 = 12.6; // Top offset of receipt group on A4 page (453643 EMU)
   const totalAmount = getFormattedTotalAmount(data);
+  const borderColor = hexToRgb(template.borderColor);
+  const frameBg = hexToRgb(template.frameBgColor);
+  const cardBg = hexToRgb(template.cardBgColor);
+  const textColor = hexToRgb(template.textColor);
+  const titleColor = hexToRgb(template.titleColor);
+  const borderWidthMm = Math.max(0.18, (template.borderWidthPt || 1) * 0.34);
+  const font = template.fontFamily || 'helvetica';
 
-  // 1. Header Banner Image (Bigbird | Kuitansi)
-  doc.addImage(cachedHeaderDataUrl, 'JPEG', 0.25, y0, 209.5, 29.59);
+  // 1. Top Header Box (Banner + Summary Strip)
+  if (layout.topBoxHeight > 0) {
+    doc.setFillColor(...cardBg);
+    doc.setDrawColor(...borderColor);
+    doc.setLineWidth(borderWidthMm);
+    doc.rect(0.17, layout.y0, 209.66, layout.topBoxHeight, 'FD');
 
-  // 2. Top Header Outer Border (wraps banner + top summary strip)
-  doc.setDrawColor(0, 0, 0);
-  doc.setLineWidth(0.34);
-  doc.rect(0.17, y0, 209.66, 48.19, 'S');
+    if (layout.hasHeader && headerDataUrl) {
+      doc.addImage(
+        headerDataUrl,
+        getImageFormat(headerDataUrl),
+        0.25,
+        layout.y0,
+        209.5,
+        layout.headerHeight
+      );
+      // Re-stroke border on top of banner edge for crispness
+      doc.setDrawColor(...borderColor);
+      doc.setLineWidth(borderWidthMm);
+      doc.rect(0.17, layout.y0, 209.66, layout.topBoxHeight, 'S');
+    }
 
-  // 3. Top Summary Strip (Total Amount on left, Receipt No on right)
-  doc.setTextColor(0, 0, 0);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.text('Total Amount', 2.03, 46.1);
-  doc.text('Receipt No', 160.67, 46.1);
+    if (layout.hasSummary) {
+      const stripBaseY = layout.y0 + layout.headerHeight;
+      doc.setTextColor(...textColor);
+      doc.setFont(font, 'bold');
+      doc.setFontSize(template.bodyFontSizePt);
+      doc.text(template.summaryLeftLabel, 2.03, stripBaseY + 3.91);
+      doc.text(template.summaryRightLabel, 160.67, stripBaseY + 3.91);
 
-  doc.setFont('times', 'bold');
-  doc.setFontSize(11.5);
-  doc.text(totalAmount, 4.06, 54.8);
-  doc.text(data.receiptNo, 160.68, 54.8);
+      doc.setFont('times', 'bold');
+      doc.setFontSize(11.5);
+      doc.text(totalAmount, 4.06, stripBaseY + 12.61);
+      doc.text(data.receiptNo, 160.68, stripBaseY + 12.61);
+    }
+  }
 
-  // 4. Middle Gray Frame (#BDBDBD with black border)
-  doc.setFillColor(189, 189, 189);
-  doc.setDrawColor(0, 0, 0);
-  doc.setLineWidth(0.34);
-  doc.rect(0.17, y0 + 48.19, 209.66, 92.64, 'FD');
+  // 2. Middle Frame
+  doc.setFillColor(...frameBg);
+  doc.setDrawColor(...borderColor);
+  doc.setLineWidth(borderWidthMm);
+  doc.rect(0.17, layout.frameTop, 209.66, layout.frameHeight, 'FD');
 
-  // 5. Inner White Card (#FFFFFF with black border)
-  doc.setFillColor(255, 255, 255);
-  doc.rect(6.18, y0 + 50.21, 195.58, 88.53, 'FD');
+  // 3. Inner Card
+  doc.setFillColor(...cardBg);
+  doc.rect(6.18, layout.cardTop, 195.58, layout.cardHeight, 'FD');
 
-  // 6. "Receipt" Heading inside White Card
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13.5);
-  doc.text('Receipt', 95.29, y0 + 62.6);
+  // 4. Card Heading ("Receipt")
+  if (template.cardTitle.trim()) {
+    doc.setTextColor(...titleColor);
+    doc.setFont(font, 'bold');
+    doc.setFontSize(template.titleFontSizePt);
+    const titleBaselineY = layout.titleTop + template.titleFontSizePt * 0.298;
+    if (template.cardTitleAlign === 'left') {
+      doc.text(template.cardTitle, layout.labelX, titleBaselineY);
+    } else {
+      doc.text(template.cardTitle, 6.18 + 195.58 / 2, titleBaselineY, {
+        align: 'center',
+      });
+    }
+  }
 
-  // 7. 8 Detail Rows inside White Card
-  const labelX = 14.4;
-  const colonX = 65.89;
-  const valueX = 69.42;
+  // 5. Detail Rows inside White Card
+  doc.setTextColor(...textColor);
+  doc.setFontSize(template.bodyFontSizePt);
+  const rowBaselineOffset = template.bodyFontSizePt * 0.333;
 
-  const rows: Array<{
-    label: string;
-    y: number;
-    value?: string;
-    isKeterangan?: boolean;
-  }> = [
-    { label: 'Receipt Number', y: y0 + 74.42, value: data.receiptNo },
-    { label: 'Nama Pemesan', y: y0 + 82.63, value: data.namaPemesan },
-    { label: 'Perusahaan', y: y0 + 90.85, value: data.perusahaan },
-    { label: 'Total Amount', y: y0 + 99.24, value: totalAmount },
-    { label: 'Keterangan Pembayaran', y: y0 + 107.36, isKeterangan: true },
-    { label: 'Jenis Bus', y: y0 + 115.58, value: data.jenisBus },
-    { label: 'Tgl/Jam Pakai', y: y0 + 123.88, value: data.tglJamPakai },
-    { label: 'Tanggal', y: y0 + 132.09, value: data.tanggal },
-  ];
+  for (let i = 0; i < layout.visibleRows.length; i++) {
+    const row = layout.visibleRows[i];
+    const rowY = layout.rowsStartTop + i * layout.rowSpacing + rowBaselineOffset;
 
-  doc.setFontSize(10.5);
-  for (const row of rows) {
-    // Bold label + bold colon
-    doc.setFont('helvetica', 'bold');
-    doc.text(row.label, labelX, row.y);
-    doc.text(':', colonX, row.y);
+    doc.setFont(font, 'bold');
+    doc.text(row.label, layout.labelX, rowY);
+    doc.text(':', layout.colonX, rowY);
 
-    if (row.isKeterangan) {
+    if (row.key === 'keterangan') {
       const prefix = data.ketPrefix.trim();
       const orderNo = data.orderNo.trim();
-      let curX = valueX;
+      let curX = layout.valueX;
 
       if (prefix) {
-        doc.setFont('helvetica', 'bold');
-        doc.text(prefix, curX, row.y);
+        doc.setFont(font, 'bold');
+        doc.text(prefix, curX, rowY);
         curX += doc.getTextWidth(prefix) + 3.2;
       }
       if (orderNo) {
-        doc.setFont('helvetica', 'normal');
-        doc.text(orderNo, curX, row.y);
+        doc.setFont(font, 'normal');
+        doc.text(orderNo, curX, rowY);
       }
 
       const bgLabel = data.bgLabel.trim();
       const bgNo = data.bgNo.trim();
       if (bgNo) {
         if (bgLabel) {
-          doc.setFont('helvetica', 'bold');
-          doc.text(bgLabel, 146.28, row.y + 0.25);
+          doc.setFont(font, 'bold');
+          doc.text(bgLabel, 146.28, rowY + 0.25);
         }
-        doc.setFont('helvetica', 'normal');
-        doc.text(bgNo, 162.7, row.y + 0.25);
+        doc.setFont(font, 'normal');
+        doc.text(bgNo, 162.7, rowY + 0.25);
       }
-    } else if (row.value) {
-      doc.setFont('helvetica', 'normal');
-      doc.text(row.value, valueX, row.y);
+    } else {
+      const val = getRowValue(row, data, totalAmount);
+      if (val) {
+        doc.setFont(font, 'normal');
+        doc.text(val, layout.valueX, rowY);
+      }
     }
   }
 
-  // 8. Bottom Footer Banner Image (PT. Big Bird Pusaka address)
-  doc.addImage(cachedFooterDataUrl, 'JPEG', 0, y0 + 140.83, 210.0, 28.83);
+  // 6. Optional Note & Signature Block
+  if (template.signature.enabled) {
+    const sigLeft = layout.labelX;
+    const sigRight = 6.18 + 195.58 - (layout.labelX - 6.18);
+    const sigY = layout.signatureTop;
+
+    // Subtle divider line
+    doc.setDrawColor(...borderColor);
+    doc.setLineWidth(0.2);
+    doc.line(sigLeft, sigY, sigRight, sigY);
+
+    const sigBoxCenterX =
+      template.signature.align === 'left' ? sigLeft + 26 : sigRight - 26;
+
+    // Note text
+    if (template.signature.noteText.trim()) {
+      doc.setTextColor(...textColor);
+      doc.setFont(font, 'italic');
+      doc.setFontSize(8.5);
+      const noteMaxW = 105;
+      const lines = doc.splitTextToSize(template.signature.noteText.trim(), noteMaxW);
+      if (template.signature.align === 'right') {
+        doc.text(lines, sigLeft, sigY + 5.5);
+      } else {
+        doc.text(lines, sigRight, sigY + 5.5, { align: 'right' });
+      }
+    }
+
+    // Signature column
+    doc.setTextColor(...textColor);
+    doc.setFont(font, 'bold');
+    doc.setFontSize(9.5);
+    if (template.signature.title.trim()) {
+      doc.text(template.signature.title.trim(), sigBoxCenterX, sigY + 5.5, {
+        align: 'center',
+      });
+    }
+    const nameY = sigY + 23.5;
+    if (template.signature.signerName.trim()) {
+      doc.text(template.signature.signerName.trim(), sigBoxCenterX, nameY, {
+        align: 'center',
+      });
+    }
+    doc.setDrawColor(...textColor);
+    doc.setLineWidth(0.3);
+    doc.line(sigBoxCenterX - 24, nameY + 1.5, sigBoxCenterX + 24, nameY + 1.5);
+  }
+
+  // 7. Bottom Footer Banner Image
+  if (layout.hasFooter && footerDataUrl) {
+    doc.addImage(
+      footerDataUrl,
+      getImageFormat(footerDataUrl),
+      0,
+      layout.footerTop,
+      210.0,
+      layout.footerHeight
+    );
+  }
 
   return doc;
 }
 
-export async function downloadAsPdf(data: ReceiptData): Promise<void> {
-  const doc = await generatePdfInstance(data);
+export async function downloadAsPdf(
+  data: ReceiptData,
+  template: ReceiptTemplate = createDefaultReceiptTemplate()
+): Promise<void> {
+  const doc = await generatePdfInstance(data, template);
   const filename = `${getEffectiveFilename(data)}.pdf`;
   doc.save(filename);
 }
-
